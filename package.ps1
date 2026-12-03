@@ -3,6 +3,11 @@ param([string]$Iscc)
 $ErrorActionPreference = "Stop"
 $Raiz = $PSScriptRoot
 $Versao = (Get-Content (Join-Path $Raiz "version.txt") -Raw).Trim()
+$Programa = Get-Content (Join-Path $Raiz "contador_almas.py") -TotalCount 40
+$VersaoPrograma = ($Programa | Select-String '^VERSAO\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+if ($VersaoPrograma -ne $Versao) {
+    throw "Versões divergentes: programa $VersaoPrograma, version.txt $Versao"
+}
 
 if (-not $Iscc) {
     $candidatos = @(
