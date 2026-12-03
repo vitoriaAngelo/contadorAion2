@@ -23,6 +23,26 @@ def frame(op, payload):
 
 
 class LeituraNpcap(unittest.TestCase):
+    def test_farm_conta_drop_do_monstro_removido_antes_do_item(self):
+        eventos = []
+        dec = pp.Decoder(eventos.append)
+        dec.mob_codes[9000] = 2300171
+        remocao = frame(pp.OP_NPC_REMOVE, varint(9000) + b'\x00\x00')
+        item = 120000001
+        adquirido = b'\x00\x3a' + varint(9000) + struct.pack('<III', item, 1, 0)
+        dec.segment('jogo', 1000, remocao)
+        dec.segment('jogo', 1000 + len(remocao), frame(pp.OP_ITEM_ACQUIRED, adquirido))
+        self.assertIn(('farm_gain', item, 1), eventos)
+
+    def test_farm_nao_conta_outra_origem_apos_matar_monstro(self):
+        eventos = []
+        dec = pp.Decoder(eventos.append)
+        dec.recent_monster_sources[9000] = __import__('time').monotonic() + 30
+        item = 120000001
+        adquirido = b'\x00\x3a' + varint(8000) + struct.pack('<III', item, 1, 0)
+        dec.segment('jogo', 1000, frame(pp.OP_ITEM_ACQUIRED, adquirido))
+        self.assertNotIn(('farm_gain', item, 1), eventos)
+
     def test_farm_conta_apenas_drop_confirmado_de_monstro(self):
         eventos = []
         dec = pp.Decoder(eventos.append)

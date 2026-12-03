@@ -1371,6 +1371,7 @@ class Decoder:
         self.boss_health = {}
         self.boss_names = {}
         self.mob_codes = {}
+        self.recent_monster_sources = {}
         self.current_boss = None
         self.market_offer_items = set()
         self.recent_market_gains = {}
@@ -1575,7 +1576,13 @@ class Decoder:
                                 # O aviso de loot identifica a entidade que originou o item.
                                 # Inventário isolado também muda em compras e abertura de cubos.
                                 source, _ = read_varint(payload, 2)
-                                if payload[1] == 0x3A and source in self.mob_codes:
+                                agora = time.monotonic()
+                                self.recent_monster_sources = {
+                                    entidade: limite for entidade, limite in self.recent_monster_sources.items()
+                                    if limite > agora}
+                                if (payload[1] == 0x3A and
+                                        (source in self.mob_codes or
+                                         source in self.recent_monster_sources)):
                                     self.emit(("farm_gain", item, recebido))
                             contado = self.inventory_first_gain.pop(item, None)
                             if (contado and recebido > contado[0] and
@@ -1626,6 +1633,7 @@ class Decoder:
                         player = parse_player_nickname(payload)
                         if player:
                             self.entity_names[player[0]] = player[1]
+                            self.recent_monster_sources.pop(player[0], None)
                             self.emit(("pvp_attacker_name", player[0], player[1]))
                             health = parse_player_health(payload, player[1])
                             if health:
@@ -1689,6 +1697,7 @@ class Decoder:
                                     target not in self.entity_names and
                                     skill // 10000 * 10000 not in HEAL_SKILL_BASES):
                                 self.last_monster_combat = time.monotonic()
+                                self.recent_monster_sources[target] = self.last_monster_combat + 30
                             # O intervalo inteiro de 2M--3M também contém golpes
                             # ofensivos. Só os prefixos confirmados como cura entram
                             # no contador de cura PvP.
@@ -1777,6 +1786,7 @@ class Decoder:
                                 self.boss_health.clear()
                                 self.boss_names.clear()
                                 self.mob_codes.clear()
+                                self.recent_monster_sources.clear()
                                 self.current_boss = None
                                 self.emit(("boss_health", 0, 0))
                                 # O portal pode não reenviar o perfil local de imediato.
@@ -1886,7 +1896,8 @@ class Decoder:
                             self.boss_entities.discard(entity)
                             self.boss_health.pop(entity, None)
                             self.boss_names.pop(entity, None)
-                            self.mob_codes.pop(entity, None)
+                            if self.mob_codes.pop(entity, None) is not None:
+                                self.recent_monster_sources[entity] = time.monotonic() + 30
                             if entity == self.current_boss:
                                 # Só marca fim real quando a vida chegou a zero.
                                 # Ao morrer/teleportar, o boss pode apenas sair
