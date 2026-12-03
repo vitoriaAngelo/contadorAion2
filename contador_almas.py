@@ -6971,6 +6971,11 @@ def main():
                 cv.configure(height=altura, width=dentro.winfo_reqwidth(),
                              scrollregion=(0, 0, dentro.winfo_reqwidth(), dentro.winfo_reqheight()))
                 dentro.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+            pendentes = getattr(self, "_farm_entradas_pendentes", set())
+            self._farm_entradas_pendentes = set()
+            for item_id in pendentes:
+                if item_id in self._farm_ui:
+                    self.root.after(45, lambda chave=item_id: self._realcar_farm(chave))
 
         def _imagem_item_farm(self, item_id):
             caminho = os.path.join(PASTA_ICONES_FARM, f"{item_id}.webp")
@@ -7021,24 +7026,35 @@ def main():
             linha = widgets.get("linha") if isinstance(widgets, dict) else None
             if not linha or not linha.winfo_exists():
                 return
+            qtd = widgets.get("qtd")
+            foto = widgets.get("foto")
             token = object()
             animacoes = self.__dict__.setdefault("_farm_animacoes", {})
             animacoes[item_id] = token
-            base = linha.cget("bg")
-            destaque = misturar_cor(base, COR["alma"], .42)
+            grupo = self.prog.farm.get(item_id, {}).get("raridade", "NORMAL")
+            cores = {"VERDE": "#79dfa0", "AZUL": "#63b3ff", "LENDÁRIO": "#efbd73"}
+            borda = cores.get(grupo, COR["barra"])
+            texto = cores.get(grupo, COR["texto"])
+            fundo = linha.cget("bg")
 
             def animar(passo=0):
                 if animacoes.get(item_id) is not token or not linha.winfo_exists():
                     return
-                intensidade = max(0, 1 - passo / 10)
-                linha.configure(highlightbackground=misturar_cor(base, destaque, intensidade))
+                intensidade = (1 - abs(passo - 5) / 5) * .55
+                linha.configure(highlightbackground=misturar_cor(borda, COR["alma"], intensidade))
+                if qtd and qtd.winfo_exists():
+                    qtd.configure(fg=misturar_cor(texto, "#ffffff", intensidade * .38))
+                if foto and foto.winfo_exists():
+                    foto.configure(bg=misturar_cor(fundo, COR["alma"], intensidade * .12))
                 if passo < 10:
-                    self.root.after(55, lambda: animar(passo + 1))
+                    self.root.after(45, lambda: animar(passo + 1))
                 else:
                     animacoes.pop(item_id, None)
-                    grupo = self.prog.farm.get(item_id, {}).get("raridade", "NORMAL")
-                    cores = {"VERDE": "#79dfa0", "AZUL": "#63b3ff", "LENDÁRIO": "#efbd73"}
-                    linha.configure(highlightbackground=cores.get(grupo, COR["barra"]))
+                    linha.configure(highlightbackground=borda)
+                    if qtd and qtd.winfo_exists():
+                        qtd.configure(fg=texto)
+                    if foto and foto.winfo_exists():
+                        foto.configure(bg=fundo)
 
             animar()
 
@@ -9291,6 +9307,7 @@ def main():
                             self.prog.salvar()
                             if self.cfg.get("aba") == "farm":
                                 if novo:
+                                    self.__dict__.setdefault("_farm_entradas_pendentes", set()).add(chave)
                                     self._agendar_grade_farm()
                                 else:
                                     self._atualizar_farm()
@@ -9302,6 +9319,7 @@ def main():
                         item_id, nome, grade, idioma = dado
                         registro = self.prog.farm.get(item_id)
                         if registro:
+                            raridade_anterior = registro.get("raridade", "NORMAL")
                             if not registro.get("nome_manual"):
                                 registro["nome"] = nome
                                 registro["nome_idioma"] = idioma
@@ -9315,6 +9333,8 @@ def main():
                             self.prog.salvar()
                             if self.cfg.get("aba") == "farm":
                                 self._atualizar_farm()
+                                if registro.get("raridade", "NORMAL") != raridade_anterior:
+                                    self._realcar_farm(item_id)
                     elif tipo == "farm_icon":
                         if self.cfg.get("aba") == "farm":
                             self._atualizar_farm()
