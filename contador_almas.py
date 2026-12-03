@@ -7016,6 +7016,32 @@ def main():
                         else:
                             foto.configure(image="", text="◆", fg=cor, bg=fundo_item)
 
+        def _realcar_farm(self, item_id):
+            widgets = getattr(self, "_farm_ui", {}).get(item_id)
+            linha = widgets.get("linha") if isinstance(widgets, dict) else None
+            if not linha or not linha.winfo_exists():
+                return
+            token = object()
+            animacoes = self.__dict__.setdefault("_farm_animacoes", {})
+            animacoes[item_id] = token
+            base = linha.cget("bg")
+            destaque = misturar_cor(base, COR["alma"], .42)
+
+            def animar(passo=0):
+                if animacoes.get(item_id) is not token or not linha.winfo_exists():
+                    return
+                intensidade = max(0, 1 - passo / 10)
+                linha.configure(highlightbackground=misturar_cor(base, destaque, intensidade))
+                if passo < 10:
+                    self.root.after(55, lambda: animar(passo + 1))
+                else:
+                    animacoes.pop(item_id, None)
+                    grupo = self.prog.farm.get(item_id, {}).get("raridade", "NORMAL")
+                    cores = {"VERDE": "#79dfa0", "AZUL": "#63b3ff", "LENDÁRIO": "#efbd73"}
+                    linha.configure(highlightbackground=cores.get(grupo, COR["barra"]))
+
+            animar()
+
         def _agendar_grade_farm(self):
             if getattr(self, "_farm_grade_pendente", False):
                 return
@@ -9268,6 +9294,7 @@ def main():
                                     self._agendar_grade_farm()
                                 else:
                                     self._atualizar_farm()
+                                    self._realcar_farm(chave)
                             if novo:
                                 self._buscar_nome_farm(chave)
                             registrar(f"NPCAP: +{quantidade} item {chave}")
