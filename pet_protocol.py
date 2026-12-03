@@ -60,6 +60,12 @@ def _load_boss_catalog():
 
 
 BOSS_NAMES_BY_NPC_ID = _load_boss_catalog()
+# Últimos chefes na ordem do catálogo local de DGs.
+DUNGEON_FINAL_BOSSES = frozenset({
+    2300245, 2321403, 2301723, 2300481, 2300355, 2300546, 2300445,
+    2301014, 2301208, 2301060, 2301090,
+    2300910, 2310910, 2320910,  # Ferocious Horn Nuakum
+})
 
 REQ = [5, 25, 75]  # souls needed for levels 1, 2 and 3 (counter resets each level)
 MAX_LEVEL = len(REQ)
@@ -943,7 +949,9 @@ def parse_field_boss_board(payload):
                 stamp = struct.unpack_from("<q", payload, start)[0]
                 if not 946684800000 <= stamp < 4102444800000:
                     continue
-                fits = (len(payload)-end <= 8 and not any(payload[end:])) if index+1 == count else header(end)
+                # A quantidade cobre apenas os bosses. Ao entrar no mapa,
+                # o jogo pode anexar outros dados depois do ultimo registro.
+                fits = index + 1 == count or header(end) is not None
                 if fits:
                     slots[slot] = (alive, stamp / 1000, xy)
                     pos = end
@@ -1359,9 +1367,11 @@ class Decoder:
         self.streams = {}
         self.ready = False
         self.own_entity = None
+        self.pending_field_board = None
         self.identity_port = None
         self.zone_id = None
         self.abyss_progress = None
+        self.abyss_rewards = []
         self.entity_names = {}
         self.party_names = set()
         self.party_unconfirmed = False
@@ -1373,6 +1383,7 @@ class Decoder:
         self.mob_codes = {}
         self.recent_monster_sources = {}
         self.current_boss = None
+        self.dungeon_bosses_engaged = set()
         self.market_offer_items = set()
         self.recent_market_gains = {}
         self.inventory_state_file = inventory_state_file
@@ -1412,10 +1423,33 @@ class Decoder:
 
     def reset_connection(self):
         """O SYN da próxima conexão pode chegar antes de a porta entrar no filtro."""
+        self.pending_field_board = None
         self.ready = False
         self.streams.clear()
+        self.dungeon_bosses_engaged.clear()
         self.farm_recent_gain.clear()
         self.farm_recent_acquired.clear()
+        self.abyss_progress = None
+        self.abyss_rewards.clear()
+
+    def _emit_abyss_reward(self, amount, source):
+        # A mesma recompensa pode chegar pelo saldo e pela conquista,
+        # em qualquer ordem. Uma fonte não desativa a outra.
+        now = time.monotonic()
+        pending = []
+        duplicate = False
+        for previous_source, previous_amount, seen in self.abyss_rewards:
+            if now - seen > 2:
+                continue
+            if not duplicate and previous_source != source and previous_amount == amount:
+                duplicate = True
+                continue
+            pending.append((previous_source, previous_amount, seen))
+        if not duplicate:
+            pending.append((source, amount, now))
+            self.emit(("abyss_points", amount))
+            log("abyss reward", self.zone_id, source, amount)
+        self.abyss_rewards = pending
 
     def _emit_collection(self, item, ganho):
         if item in OD_ITEM_TYPES:
@@ -1467,10 +1501,13 @@ class Decoder:
                         counters = parse_game_counters(op, payload)
                         if counters and ODYLE_ENERGY_ID in counters:
                             self.emit(("energy",) + counters[ODYLE_ENERGY_ID])
-                    elif op == b"\x01\x91" and self.own_name and conn[2] == self.identity_port:
+                    elif op == b"\x01\x91":
                         board = parse_field_boss_board(payload)
                         if board:
-                            self.emit(("field_boss_board", self.field_server, board))
+                            if self.own_name and self.identity_port is not None:
+                                self.emit(("field_boss_board", self.field_server, board))
+                            else:
+                                self.pending_field_board = (time.monotonic(), board)
                     elif op == OP_MARKET_STOCK:
                         stock = parse_market_stock(payload)
                         if stock is not None:
@@ -1503,8 +1540,8 @@ class Decoder:
                         if total is not None:
                             previous = self.abyss_progress
                             self.abyss_progress = total
-                            if previous is not None and total > previous and not getattr(self, "abyss_currency_seen", False):
-                                self.emit(("abyss_points", total - previous))
+                            if previous is not None and total > previous:
+                                self._emit_abyss_reward(total - previous, "achievement")
                     elif op == OP_ABYSS_SNAPSHOT:
                         total = parse_abyss_snapshot(payload)
                         if total is not None:
@@ -1547,9 +1584,8 @@ class Decoder:
                                         ganho = 1
                                     self.inventory_first_gain[item] = (ganho, time.monotonic())
                                 if item == ABYSS_CURRENCY_ID:
-                                    self.abyss_currency_seen = True
                                     if ganho > 0:
-                                        self.emit(("abyss_points", ganho))
+                                        self._emit_abyss_reward(ganho, "currency")
                                 if item in KINAH_ITEM_IDS and ganho > 0:
                                     self.emit(("kinah_gain", ganho))
                                 elif tracked_collection and ganho > 0:
@@ -1600,6 +1636,10 @@ class Decoder:
                             self.own_entity, _ = read_varint(payload, 0)
                             self.identity_port = conn[2]
                             self.own_name = nome
+                            pending = self.pending_field_board
+                            self.pending_field_board = None
+                            if pending and time.monotonic() - pending[0] < 30:
+                                self.emit(("field_boss_board", server, pending[1]))
                             rank = getattr(self, "latest_abyss_ranks", {}).get(nome.casefold())
                             if rank:
                                 self.emit(("abyss_rank",) + rank)
@@ -1686,7 +1726,10 @@ class Decoder:
                         for name, _, gear, power in details:
                             if nome_jogador(name) and (gear or power):
                                 self.emit(("pvp_stats", name, power or None, gear or None))
-                        shown = members or ([self.own_name] if self.own_name else [])
+                        shown = members
+                        if self.own_name:
+                            shown = [name for name in members if name.casefold() != self.own_name.casefold()]
+                            shown.insert(0, self.own_name)
                         if shown:
                             self.emit(("dps_party", shown))
                     elif op in (OP_DAMAGE, OP_DOT):
@@ -1702,13 +1745,12 @@ class Decoder:
                             # ofensivos. Só os prefixos confirmados como cura entram
                             # no contador de cura PvP.
                             duel_target = getattr(self, "pvp_target", None)
-                            healing = (skill // 10000 * 10000 in HEAL_SKILL_BASES and
-                                       target in (actor, self.own_entity, duel_target))
+                            healing = skill // 10000 * 10000 in HEAL_SKILL_BASES
                             if healing:
-                                if duel_target and actor == self.own_entity:
+                                if duel_target and actor == target == self.own_entity:
                                     self.emit(("pvp_duel_damage", duel_target, "cura_minha", round(amount * 0.8),
                                                self.own_name or "Você", skill))
-                                elif duel_target and actor == duel_target:
+                                elif duel_target and actor == target == duel_target:
                                     self.emit(("pvp_duel_damage", duel_target, "cura_inimiga", round(amount * 0.8),
                                                self.entity_names.get(actor, "Inimigo"), skill))
                                 continue
@@ -1739,7 +1781,27 @@ class Decoder:
                                 self.emit(("pvp_duel_damage", duel_target, "meu", amount))
                             elif duel_target and target == self.own_entity and actor == duel_target:
                                 self.emit(("pvp_duel_damage", duel_target, "inimigo", amount))
-                            if target in self.boss_entities:
+                            owner = self.summon_owners.get(actor)
+                            source_id = owner[0] if owner and owner[0] else actor
+                            source_name = (owner[1] if owner and owner[1] else
+                                           self.entity_names.get(source_id))
+                            is_self = source_id == self.own_entity
+                            if is_self and self.own_name:
+                                source_name = self.own_name
+                            golpe_da_pt = is_self or source_name in self.party_names
+                            if golpe_da_pt and self.mob_codes.get(target) in DUNGEON_FINAL_BOSSES:
+                                self.dungeon_bosses_engaged.add(target)
+                            if (target in self.boss_health and golpe_da_pt
+                                    and target != self.own_entity and target not in self.entity_names):
+                                self.boss_entities.add(target)
+                            if (target in self.boss_entities and golpe_da_pt
+                                    and self.current_boss not in (None, -1, target)
+                                    and self.boss_health.get(self.current_boss, (0, 0))[0] <= 0
+                                    and (self.mob_codes.get(target) in BOSS_NAMES_BY_NPC_ID
+                                         or (target not in self.boss_health and self.current_boss not in self.boss_health))):
+                                self.emit(("dps_reset",))
+                                self.current_boss = target
+                            if target in self.boss_entities and self.current_boss in (None, -1, target):
                                 # Adds resistentes também podem ultrapassar o
                                 # limite de vida de boss. Não troque de encontro
                                 # a cada alvo: isso reiniciava o timer em 00:01.
@@ -1756,23 +1818,15 @@ class Decoder:
                                 # Alguns chefes aparecem primeiro sem o pacote de
                                 # vida; sem este evento o painel ficava preso no
                                 # chefe anterior.
-                                if maximum <= 0:
-                                    nome_boss = self.boss_names.get(self.current_boss, "")
-                                    self.emit(("boss_health", 0, 0, nome_boss) if nome_boss else
-                                              ("boss_health", 0, 0))
+                                if maximum <= 0 and self.current_boss in self.boss_names:
+                                    self.emit(("boss_health", 0, 0, self.boss_names[self.current_boss]))
                                 if maximum > 0:
                                     current = max(0, current - amount)
                                     self.boss_health[self.current_boss] = (current, maximum)
                                     nome_boss = self.boss_names.get(self.current_boss, "")
                                     self.emit(("boss_health", current, maximum, nome_boss) if nome_boss else
                                               ("boss_health", current, maximum))
-                            owner = self.summon_owners.get(actor)
-                            source_id = owner[0] if owner and owner[0] else actor
-                            source_name = (owner[1] if owner and owner[1] else
-                                           self.entity_names.get(source_id))
-                            is_self = source_id == self.own_entity
-                            if source_name and (source_name in self.party_names or
-                                                not self.party_names and is_self):
+                            if source_name and golpe_da_pt:
                                 self.emit(("dps_damage", source_name, amount))
                     elif op == OP_ZONE:
                         zone = parse_zone(payload)
@@ -1780,9 +1834,11 @@ class Decoder:
                             if zone[0] in (20, 23) and len(payload) >= 4:
                                 self.emit(("abyss_instance", zone[0], struct.unpack_from("<I", payload)[0]))
                             if zone[0] != self.zone_id:
+                                self.abyss_rewards.clear()
                                 if self.zone_id is not None:
                                     self.emit(("dps_reset",))
                                 self.boss_entities.clear()
+                                self.dungeon_bosses_engaged.clear()
                                 self.boss_health.clear()
                                 self.boss_names.clear()
                                 self.mob_codes.clear()
@@ -1857,21 +1913,27 @@ class Decoder:
                                         and time.monotonic() - getattr(self, "last_pvp_combat", 0) < 20
                                         and (target == self.own_entity or target in self.entity_names)):
                                     self.emit(("pvp_defeated", "morte" if target == self.own_entity else "kill"))
-                            if target in self.entity_names and target not in self.mob_codes:
+                            if target == self.own_entity or (target in self.entity_names and target not in self.mob_codes):
                                 if target == getattr(self, "pvp_target", None):
                                     self.emit(("pvp_target", self.entity_names[target], current))
                                 continue
+                            if current == 0 and target in self.dungeon_bosses_engaged:
+                                self.dungeon_bosses_engaged.discard(target)
+                                self.emit(("dungeon_completed",))
                             anterior = self.boss_health.get(target, (0, 0))
                             maximum = max(anterior[1], current)
                             # O pacote não traz o tipo de unidade. Vida alta ou
                             # o alvo atual do combate identificam o boss.
                             if current >= 500_000 or target == self.current_boss or target in self.boss_entities:
-                                self.boss_entities.add(target)
                                 self.boss_health[target] = (current, maximum)
                                 codigo = self.mob_codes.get(target)
+                                if (codigo not in BOSS_NAMES_BY_NPC_ID and target not in self.boss_entities
+                                        and target != self.current_boss):
+                                    continue
+                                self.boss_entities.add(target)
                                 nome_boss = (BOSS_NAMES_BY_NPC_ID.get(codigo)
                                              or self.boss_names.get(target)
-                                             or "Chefe")
+                                             or "")
                                 self.boss_names[target] = nome_boss
                                 anterior_boss = self.boss_health.get(self.current_boss, (0, 0))
                                 if (self.current_boss not in (None, -1, target)
@@ -1898,6 +1960,7 @@ class Decoder:
                             self.boss_names.pop(entity, None)
                             if self.mob_codes.pop(entity, None) is not None:
                                 self.recent_monster_sources[entity] = time.monotonic() + 30
+                            self.dungeon_bosses_engaged.discard(entity)
                             if entity == self.current_boss:
                                 # Só marca fim real quando a vida chegou a zero.
                                 # Ao morrer/teleportar, o boss pode apenas sair
@@ -1951,10 +2014,13 @@ def run_sniffer(emit, stop_event=None):
                                                         decoder_atual.identity_port not in ports)))
                 if perdeu_identidade:
                     decoder_atual.own_entity = None
+                    decoder_atual.pending_field_board = None
                     decoder_atual.own_name = None
                     decoder_atual.market_offer_items.clear()
                     decoder_atual.recent_market_gains.clear()
                     decoder_atual.identity_port = None
+                    decoder_atual.abyss_progress = None
+                    decoder_atual.abyss_rewards.clear()
                     decoder_atual.party_names.clear()
                     decoder_atual.entity_names.clear()
                     emit(("flight_stamina", None, None))
