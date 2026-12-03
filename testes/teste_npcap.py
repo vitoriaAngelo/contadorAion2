@@ -23,6 +23,32 @@ def frame(op, payload):
 
 
 class LeituraNpcap(unittest.TestCase):
+    def test_farm_conta_apenas_drop_confirmado_de_monstro(self):
+        eventos = []
+        dec = pp.Decoder(eventos.append)
+        dec.mob_codes[9000] = 2300171
+        item = 120000001
+        inventario = (b'\x01\x00\x00' + struct.pack('<I', 527628) + b'\x00' * 4 +
+                      struct.pack('<I', item) + struct.pack('<Q', 1) + b'\x00' * 18)
+        adquirido = b'\x00\x3a' + varint(9000) + struct.pack('<III', item, 1, 0)
+        primeiro = frame(pp.OP_INVENTORY_CHANGE, inventario)
+        dec.segment('jogo', 1000, primeiro)
+        dec.segment('jogo', 1000 + len(primeiro), frame(pp.OP_ITEM_ACQUIRED, adquirido))
+        self.assertEqual(eventos.count(('farm_gain', item, 1)), 1)
+
+    def test_farm_ignora_item_proximo_a_recompensa_do_abismo(self):
+        eventos = []
+        dec = pp.Decoder(eventos.append)
+        moeda = (b'\x01\x00\x00' + struct.pack('<I', 527628) + b'\x00' * 4 +
+                 struct.pack('<I', pp.ABYSS_CURRENCY_ID) + struct.pack('<Q', 150) + b'\x00' * 18)
+        item = 120000001
+        inventario = (b'\x01\x00\x00' + struct.pack('<I', 527629) + b'\x00' * 4 +
+                      struct.pack('<I', item) + struct.pack('<Q', 1) + b'\x00' * 18)
+        primeiro = frame(pp.OP_INVENTORY_CHANGE, moeda)
+        dec.segment('jogo', 1000, primeiro)
+        dec.segment('jogo', 1000 + len(primeiro), frame(pp.OP_INVENTORY_CHANGE, inventario))
+        self.assertFalse(any(evento[0] == 'farm_gain' for evento in eventos))
+
     def test_item_de_pet_recebido_confirma_compra(self):
         item_id = next(iter(pp.MARKET_PET_ITEMS))
         eventos = []
@@ -62,7 +88,7 @@ class LeituraNpcap(unittest.TestCase):
             self.assertEqual(len(resultado[2]), 10)
             self.assertEqual(resultado[2][0], (pet_id, item_id, 80_000))
 
-    def test_farm_conta_item_do_inventario_sem_aviso_de_aquisicao(self):
+    def test_farm_ignora_item_do_inventario_sem_origem_do_monstro(self):
         eventos = []
         dec = pp.Decoder(eventos.append)
         dec.own_name = 'Mistty'
@@ -71,7 +97,7 @@ class LeituraNpcap(unittest.TestCase):
         payload = (b'\x01\x00\x00' + struct.pack('<I', 527628) + b'\x00' * 4 +
                    struct.pack('<I', item) + struct.pack('<Q', 1) + b'\x00' * 18)
         dec.segment('jogo', 1000, frame(pp.OP_INVENTORY_CHANGE, payload))
-        self.assertEqual(eventos.count(('farm_gain', item, 1)), 1)
+        self.assertNotIn(('farm_gain', item, 1), eventos)
 
     def test_farm_ignora_primeira_pilha_sem_item_acquired(self):
         eventos = []

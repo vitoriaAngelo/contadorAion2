@@ -1386,8 +1386,6 @@ class Decoder:
         self.farm_recent_gain = {}  # item -> (quantidade já emitida, instante)
         self.farm_recent_acquired = {}
         self.last_monster_combat = 0.0
-        self.last_abyss_reward = 0.0
-        self.pending_abyss_items = []
         if inventory_state_file:
             try:
                 with open(inventory_state_file, "r", encoding="utf-8") as f:
@@ -1550,29 +1548,11 @@ class Decoder:
                                 if item == ABYSS_CURRENCY_ID:
                                     self.abyss_currency_seen = True
                                     if ganho > 0:
-                                        self.last_abyss_reward = time.monotonic()
                                         self.emit(("abyss_points", ganho))
-                                        for loot_item, loot_qty, when in self.pending_abyss_items:
-                                            if self.last_abyss_reward - when <= 2:
-                                                self.emit(("farm_gain", loot_item, loot_qty))
-                                        self.pending_abyss_items.clear()
                                 if item in KINAH_ITEM_IDS and ganho > 0:
                                     self.emit(("kinah_gain", ganho))
                                 elif tracked_collection and ganho > 0:
                                     self._emit_collection(item, ganho)
-                                elif (not tracked_collection and item not in KINAH_ITEM_IDS
-                                      and item != ABYSS_CURRENCY_ID and not is_pet_soul_item(item)
-                                      and item not in CUBE_KEY_ITEM_IDS and item not in MARKET_PET_ITEMS):
-                                    delta = quantity - old_quantity if old_quantity is not None else (
-                                        quantity if kind == 0 else 0)
-                                    if delta > 0:
-                                        now = time.monotonic()
-                                        if now - self.last_abyss_reward <= 2:
-                                            self.emit(("farm_gain", item, delta))
-                                        else:
-                                            self.pending_abyss_items = [
-                                                row for row in self.pending_abyss_items if now - row[2] <= 2]
-                                            self.pending_abyss_items.append((item, delta, now))
                             if cube_key_changed:
                                 total = sum(qty for instance_id, (key_item, qty) in self.inventory_instances.items()
                                             if instance_id in self.inventory_seen_session
