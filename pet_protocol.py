@@ -76,6 +76,8 @@ OP_ABYSS_PROGRESS = b"\x84\x56"
 OP_ABYSS_SNAPSHOT = b"\x83\x56"
 OP_INVENTORY_CHANGE = b"\x1b\x56"
 OP_ITEM_ACQUIRED = b"\x33\x8d"
+OP_GROUND_DROP = b"\x1e\x56"
+OP_LOOT_PICKUP = b"\x21\x56"
 # Limites diários: o primeiro de cada par chega ao entrar, o segundo a cada ganho.
 DAILY_LIMIT_OPS = {b"\xa5\xff": "kina", b"\xa6\xff": "kina",
                    b"\xa7\xff": "gathering", b"\xa8\xff": "gathering"}
@@ -85,9 +87,6 @@ KINAH_ITEM_IDS = {KINAH_ITEM_ID, 930100031}
 ABYSS_CURRENCY_ID = 930100003
 ITEM_ACQUIRED_WINDOW = 2.0  # segundos entre o 0x1b56 e o 0x338d da mesma coleta
 
-def is_pet_soul_item(item):
-    """IDs de almas de pets; o contador já as registra na aba Pets."""
-    return 534660000 <= int(item) < 534661000
 OD_ITEM_TYPES = {
     610610013: "OD",
     610610014: "OD Fino",
@@ -166,6 +165,7 @@ KNOWN_OPS = {bytes.fromhex(h) for h in (
     "2a38 218d ffff 2b38 2c38 1b56 3538 4738 4136 1838 1938 0336 3438 3138 1f56 4a36 3436 4236 "
     "1e56 4736 1f37 2156 2037 0d90 3237 048d 2237 3536 0090 3336 2136 3c37 4236").split()}
 KNOWN_OPS.update((OP_DAMAGE, OP_DOT, OP_PLAYER_NICKNAME, OP_PARTY_ROSTER, OP_ITEM_ACQUIRED))
+KNOWN_OPS.update((OP_GROUND_DROP, OP_LOOT_PICKUP))
 KNOWN_OPS.update(DAILY_LIMIT_OPS)
 KNOWN_OPS.update((OP_COUNTERS_FULL, OP_COUNTER_UPDATE, OP_MARKET_STOCK, OP_MARKET_CLOSE))
 KNOWN_OPS.add(b"\x57\x8d")
@@ -1395,8 +1395,8 @@ class Decoder:
         # O total salvo não basta nessa primeira atualização: o que já foi
         # contado fica aqui até o 0x338d informar a quantidade recebida.
         self.inventory_first_gain = {}
-        self.farm_recent_gain = {}  # item -> (quantidade já emitida, instante)
-        self.farm_recent_acquired = {}
+        self.ground_drops = {}
+        self.recent_farm_events = []
         self.last_monster_combat = 0.0
         if inventory_state_file:
             try:
@@ -1427,8 +1427,8 @@ class Decoder:
         self.ready = False
         self.streams.clear()
         self.dungeon_bosses_engaged.clear()
-        self.farm_recent_gain.clear()
-        self.farm_recent_acquired.clear()
+        self.ground_drops.clear()
+        self.recent_farm_events.clear()
         self.abyss_progress = None
         self.abyss_rewards.clear()
 
@@ -1450,6 +1450,21 @@ class Decoder:
             self.emit(("abyss_points", amount))
             log("abyss reward", self.zone_id, source, amount)
         self.abyss_rewards = pending
+
+    def _farm_drop(self, conn, source, item, amount, opcode):
+        if (amount <= 0 or item in KINAH_ITEM_IDS or item == ABYSS_CURRENCY_ID
+                or item in OD_ITEM_TYPES or item in GATHER_ITEM_TYPES):
+            return
+        now = time.monotonic()
+        key = (conn, source, item, amount)
+        self.recent_farm_events = [event for event in self.recent_farm_events
+                                   if now - event[0] <= ITEM_ACQUIRED_WINDOW]
+        for i, (_, previous_key, previous_op) in enumerate(self.recent_farm_events):
+            if key == previous_key and opcode != previous_op:
+                self.recent_farm_events.pop(i)
+                return
+        self.recent_farm_events.append((now, key, opcode))
+        self.emit(("farm_gain", item, amount))
 
     def _emit_collection(self, item, ganho):
         if item in OD_ITEM_TYPES:
@@ -1599,6 +1614,20 @@ class Decoder:
                         valor = parse_daily_limit(payload)
                         if valor is not None:
                             self.emit(("daily_limit", DAILY_LIMIT_OPS[op], valor))
+                    elif op == OP_GROUND_DROP and len(payload) == 65 and payload[0] == 1:
+                        # O anúncio do chão também inclui itens de outros jogadores.
+                        source = struct.unpack_from("<I", payload, 1)[0]
+                        recipient, drop_id, item, amount = struct.unpack_from("<IIII", payload, 29)
+                        key = (conn, recipient, drop_id)
+                        self.ground_drops[key] = (time.monotonic(), source, item, amount)
+                        if len(self.ground_drops) > 4096:
+                            del self.ground_drops[next(iter(self.ground_drops))]
+                    elif (op == OP_LOOT_PICKUP and len(payload) == 11
+                          and payload[:2] == b"\x00\x00" and payload[-1] == 1):
+                        recipient, drop_id = struct.unpack_from("<II", payload, 2)
+                        drop = self.ground_drops.pop((conn, recipient, drop_id), None)
+                        if drop and time.monotonic() - drop[0] <= 120:
+                            self._farm_drop(conn, *drop[1:], op)
                     elif op == OP_ITEM_ACQUIRED:
                         acquired = parse_item_acquired(payload)
                         if acquired and acquired[1] > 0:  # zero: aviso sem item recebido
@@ -1606,9 +1635,7 @@ class Decoder:
                             if item in MARKET_PET_ITEMS and self.own_name:
                                 self.emit(("market_pet_acquired", item))
                                 self.emit(("market_pet_quantity", item, recebido))
-                            if (item not in KINAH_ITEM_IDS and item != ABYSS_CURRENCY_ID
-                                    and not is_pet_soul_item(item)
-                                    and item not in OD_ITEM_TYPES and item not in GATHER_ITEM_TYPES):
+                            if payload[1] == 0x3A:
                                 # O aviso de loot identifica a entidade que originou o item.
                                 # Inventário isolado também muda em compras e abertura de cubos.
                                 source, _ = read_varint(payload, 2)
@@ -1616,10 +1643,8 @@ class Decoder:
                                 self.recent_monster_sources = {
                                     entidade: limite for entidade, limite in self.recent_monster_sources.items()
                                     if limite > agora}
-                                if (payload[1] == 0x3A and
-                                        (source in self.mob_codes or
-                                         source in self.recent_monster_sources)):
-                                    self.emit(("farm_gain", item, recebido))
+                                if source in self.mob_codes or source in self.recent_monster_sources:
+                                    self._farm_drop(conn, source, item, recebido, op)
                             contado = self.inventory_first_gain.pop(item, None)
                             if (contado and recebido > contado[0] and
                                     time.monotonic() - contado[1] < ITEM_ACQUIRED_WINDOW):
@@ -1631,6 +1656,8 @@ class Decoder:
                             if (self.own_name, getattr(self, "field_server", None)) != identity:
                                 self.market_offer_items.clear()
                                 self.recent_market_gains.clear()
+                                self.ground_drops.clear()
+                                self.recent_farm_events.clear()
                             self.field_server = server
                             self.emit(("agenda_server", nome, server))
                             self.own_entity, _ = read_varint(payload, 0)
@@ -1843,6 +1870,8 @@ class Decoder:
                                 self.boss_names.clear()
                                 self.mob_codes.clear()
                                 self.recent_monster_sources.clear()
+                                self.ground_drops.clear()
+                                self.recent_farm_events.clear()
                                 self.current_boss = None
                                 self.emit(("boss_health", 0, 0))
                                 # O portal pode não reenviar o perfil local de imediato.
@@ -2018,6 +2047,8 @@ def run_sniffer(emit, stop_event=None):
                     decoder_atual.own_name = None
                     decoder_atual.market_offer_items.clear()
                     decoder_atual.recent_market_gains.clear()
+                    decoder_atual.ground_drops.clear()
+                    decoder_atual.recent_farm_events.clear()
                     decoder_atual.identity_port = None
                     decoder_atual.abyss_progress = None
                     decoder_atual.abyss_rewards.clear()
