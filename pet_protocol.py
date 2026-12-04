@@ -561,6 +561,10 @@ def parse_inventory_change(payload):
     return payload[1], instance, item, quantity
 
 
+def is_pet_soul_item(item):
+    return 534660000 <= int(item) < 534661000
+
+
 def parse_item_acquired(payload):
     """Item e quantidade recebidos no 0x338d, enviado logo após o 0x1b56."""
     # índice u8, tipo u8, origem varint, item u32, quantidade u32, bônus u32
@@ -1452,7 +1456,7 @@ class Decoder:
         self.abyss_rewards = pending
 
     def _farm_drop(self, conn, source, item, amount, opcode):
-        if (amount <= 0 or item in KINAH_ITEM_IDS or item == ABYSS_CURRENCY_ID
+        if (amount <= 0 or is_pet_soul_item(item) or item in KINAH_ITEM_IDS or item == ABYSS_CURRENCY_ID
                 or item in OD_ITEM_TYPES or item in GATHER_ITEM_TYPES):
             return
         now = time.monotonic()

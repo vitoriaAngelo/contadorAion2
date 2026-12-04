@@ -36,15 +36,17 @@ class ColetaFarm(unittest.TestCase):
     def ganhos(self):
         return [evento for evento in self.eventos if evento[0] == "farm_gain"]
 
-    def test_duas_almas_iguais_e_um_drop_que_ficou_no_chao(self):
-        alma = 534660144
+    def test_so_conta_itens_coletados_e_ignora_almas(self):
+        item = 110560022
         for drop in (1, 2, 3):
-            self.anunciar(drop, alma)
+            self.anunciar(drop, item)
+        self.anunciar(4, 534660144)
+        self.coletar(4)
         self.coletar(1)
         self.coletar(1)
         self.coletar(2)
         self.coletar(3, destinatario=200)
-        self.assertEqual(self.ganhos(), [("farm_gain", alma, 1)] * 2)
+        self.assertEqual(self.ganhos(), [("farm_gain", item, 1)] * 2)
 
     def test_avisos_dos_dois_formatos_em_qualquer_ordem(self):
         item = 110560022
@@ -59,10 +61,10 @@ class ColetaFarm(unittest.TestCase):
                 self.enviar(pp.OP_ITEM_ACQUIRED, recebido)
         self.assertEqual(self.ganhos(), [("farm_gain", item, 1)] * 2)
 
-    def test_alma_permanece_no_farm_ao_reabrir(self):
+    def test_remove_alma_salva_ao_reabrir(self):
         with tempfile.TemporaryDirectory() as pasta:
             arquivo = os.path.join(pasta, "progresso.json")
             progresso = app.Progresso(arquivo)
             progresso.farm["534660144"] = {"qtd": 2, "nome": "Alma"}
             progresso.salvar()
-            self.assertEqual(app.Progresso(arquivo).farm["534660144"]["qtd"], 2)
+            self.assertNotIn("534660144", app.Progresso(arquivo).farm)
