@@ -62,6 +62,10 @@ def _load_boss_catalog():
 BOSS_NAMES_BY_NPC_ID = _load_boss_catalog()
 # Últimos chefes na ordem do catálogo local de DGs.
 DUNGEON_FINAL_BOSSES = {
+    2300218: "Urugugu Canyon",
+    2310218: "Urugugu Canyon",
+    2320218: "Urugugu Canyon",
+    2330218: "Urugugu Canyon",
     2300245: "Azure Breath Island",
     2321403: "Hall of Illusion",
     2301723: "Citadel of the Fallen Daeva",
