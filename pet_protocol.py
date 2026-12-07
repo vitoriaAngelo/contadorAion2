@@ -61,11 +61,22 @@ def _load_boss_catalog():
 
 BOSS_NAMES_BY_NPC_ID = _load_boss_catalog()
 # Últimos chefes na ordem do catálogo local de DGs.
-DUNGEON_FINAL_BOSSES = frozenset({
-    2300245, 2321403, 2301723, 2300481, 2300355, 2300546, 2300445,
-    2301014, 2301208, 2301060, 2301090,
-    2300910, 2310910, 2320910,  # Ferocious Horn Nuakum
-})
+DUNGEON_FINAL_BOSSES = {
+    2300245: "Azure Breath Island",
+    2321403: "Hall of Illusion",
+    2301723: "Citadel of the Fallen Daeva",
+    2300481: "Consumed Deus Research Base",
+    2300355: "Mirror of Scarlet Desire",
+    2300546: "Abyssal Horn Den",
+    2300445: "Noiran's Hidden Legacy",
+    2301014: "Abyssal Forge: Ludra",
+    2301208: "Corroded Decontamination Facility",
+    2301060: "Chalice of Muspel",
+    2301090: "Chalice of Muspel",
+    2300910: "Ferocious Horn Den",
+    2310910: "Ferocious Horn Den",
+    2320910: "Ferocious Horn Den",
+}
 
 REQ = [5, 25, 75]  # souls needed for levels 1, 2 and 3 (counter resets each level)
 MAX_LEVEL = len(REQ)
@@ -1952,7 +1963,7 @@ class Decoder:
                                 continue
                             if current == 0 and target in self.dungeon_bosses_engaged:
                                 self.dungeon_bosses_engaged.discard(target)
-                                self.emit(("dungeon_completed",))
+                                self.emit(("dungeon_completed", DUNGEON_FINAL_BOSSES[self.mob_codes[target]]))
                             anterior = self.boss_health.get(target, (0, 0))
                             maximum = max(anterior[1], current)
                             # O pacote não traz o tipo de unidade. Vida alta ou
