@@ -1839,7 +1839,14 @@ class Decoder:
                             if is_self and self.own_name:
                                 source_name = self.own_name
                             golpe_da_pt = is_self or source_name in self.party_names
-                            if golpe_da_pt and self.mob_codes.get(target) in DUNGEON_FINAL_BOSSES:
+                            codigo_dg = self.mob_codes.get(target)
+                            hp_maximo = self.boss_health.get(target, (0, 0))[1]
+                            # Fire Temple pode omitir o spawn da Kromede. Nessa
+                            # instância, a vida observada distingue o chefe final.
+                            kromede_sem_spawn = (codigo_dg is None and self.zone_id == 600023
+                                                  and target == self.current_boss
+                                                  and 29_700_000 <= hp_maximo < 30_000_000)
+                            if golpe_da_pt and (codigo_dg in DUNGEON_FINAL_BOSSES or kromede_sem_spawn):
                                 self.dungeon_bosses_engaged.add(target)
                             if (target in self.boss_health and golpe_da_pt
                                     and target != self.own_entity and target not in self.entity_names):
@@ -1971,7 +1978,12 @@ class Decoder:
                                 continue
                             if current == 0 and target in self.dungeon_bosses_engaged:
                                 self.dungeon_bosses_engaged.discard(target)
-                                self.emit(("dungeon_completed", DUNGEON_FINAL_BOSSES[self.mob_codes[target]]))
+                                codigo = self.mob_codes.get(target)
+                                dg = DUNGEON_FINAL_BOSSES.get(codigo)
+                                if dg is None and codigo is None and self.zone_id == 600023:
+                                    dg = "Fire Temple"
+                                if dg:
+                                    self.emit(("dungeon_completed", dg))
                             anterior = self.boss_health.get(target, (0, 0))
                             maximum = max(anterior[1], current)
                             # O pacote não traz o tipo de unidade. Vida alta ou
